@@ -43,3 +43,10 @@ loopbackPost.exe http://192.168.1.147:8080/aplay 100
 ```
 loopbackPost.exe http://192.168.1.152:8880/aplay 0 200
 ```
+
+### 有线连接
+可以使用adb的端口转发，左边是电脑上的端口，右边是设备上的端口，然后上位机连接电脑的端口
+```
+adb forward tcp:18880 tcp:8880
+loopbackPost.exe 127.0.0.1:18880
+```
