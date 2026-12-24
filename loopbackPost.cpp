@@ -24,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -598,13 +599,14 @@ static int FailAndWaitForKey(const wchar_t* message)
     return 1;
 }
 
-static std::wstring Utf8ToWide(const std::string& text)
+// Windows 版 adb 输出使用系统本地代码页（如 GBK），不是 UTF-8。
+static std::wstring LocalToWide(const std::string& text)
 {
     if (text.empty())
         return L"";
 
     const int len = MultiByteToWideChar(
-        CP_UTF8,
+        CP_ACP,
         0,
         text.data(),
         static_cast<int>(text.size()),
@@ -615,7 +617,7 @@ static std::wstring Utf8ToWide(const std::string& text)
 
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(
-        CP_UTF8,
+        CP_ACP,
         0,
         text.data(),
         static_cast<int>(text.size()),
@@ -870,8 +872,11 @@ static bool AdbForward(const std::wstring& serial,
                        unsigned short localPort,
                        int remotePort)
 {
+    // 只有一台设备时不带 -s，避开 adb 对特殊序列号的匹配问题。
+    const std::wstring target =
+        serial.empty() ? L"" : (L"-s " + serial + L" ");
     const std::wstring args =
-        L"-s " + serial + L" forward tcp:" + std::to_wstring(localPort) +
+        target + L"forward tcp:" + std::to_wstring(localPort) +
         L" tcp:" + std::to_wstring(remotePort);
     const AdbRunResult result = RunAdb(args);
     return result.launched && result.exitCode == 0;
@@ -911,19 +916,15 @@ static std::vector<std::wstring> ParseAdbDevices(const std::string& output)
                 continue;
         }
 
-        const size_t split = line.find_first_of(" \t");
-        if (split == std::string::npos)
+        std::istringstream fields(line);
+        std::string serial;
+        std::string state;
+        if (!(fields >> serial >> state))
+            continue;
+        if (state != "device")
             continue;
 
-        const std::string serial = line.substr(0, split);
-        const std::string rest = line.substr(split);
-        const size_t tokenEnd = rest.find_first_of(" \t");
-        const std::string state = rest.substr(0, tokenEnd);
-
-        if (serial.empty() || state != "device")
-            continue;
-
-        serials.push_back(Utf8ToWide(serial));
+        serials.push_back(LocalToWide(serial));
     }
 
     return serials;
@@ -948,14 +949,16 @@ static bool ExpandAdbDestinations(std::vector<DestinationSpec>& specs)
     }
 
     const int remotePorts[] = {8880, 8080, 80};
+    const bool singleDevice = serials.size() == 1;
     int added = 0;
 
     for (const std::wstring& serial : serials) {
+        const std::wstring target = singleDevice ? L"" : serial;
         for (int remotePort : remotePorts) {
             unsigned short audioPort = 0;
             if (!AllocateLocalPort(audioPort))
                 continue;
-            if (!AdbForward(serial, audioPort, remotePort))
+            if (!AdbForward(target, audioPort, remotePort))
                 continue;
 
             DWORD status = 0;
@@ -976,13 +979,15 @@ static bool ExpandAdbDestinations(std::vector<DestinationSpec>& specs)
             spec.portLocked = true;
 
             g_adbForwardedPorts.push_back(audioPort);
-            std::wcout << L"[adb] " << serial << L" -> " << spec.url
+            std::wcout << L"[adb] "
+                       << (singleDevice ? L"<single device>" : serial)
+                       << L" -> " << spec.url
                        << L" (remote " << remotePort << L")\n";
 
             if (isAndroid) {
                 unsigned short volumePort = 0;
                 if (AllocateLocalPort(volumePort) &&
-                    AdbForward(serial, volumePort, 8080)) {
+                    AdbForward(target, volumePort, 8080)) {
                     spec.hasVolumePort = true;
                     spec.volumePort = volumePort;
                     g_adbForwardedPorts.push_back(volumePort);
