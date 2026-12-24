@@ -39,6 +39,7 @@
 
 // adb 端口转发模式下本次创建的本机端口，退出时逐一清理。
 static std::vector<unsigned short> g_adbForwardedPorts;
+static std::mutex g_adbForwardsMutex;
 
 static std::atomic_bool g_stop{false};
 static std::atomic_uint g_volumeUpRequests{0};
@@ -243,6 +244,8 @@ static bool InitializeLowLatencyLoopback(IMMDevice* device,
     return true;
 }
 
+static void CleanupAdbForwards();
+
 BOOL WINAPI ConsoleHandler(DWORD type)
 {
     switch (type) {
@@ -251,6 +254,8 @@ BOOL WINAPI ConsoleHandler(DWORD type)
     case CTRL_CLOSE_EVENT:
     case CTRL_LOGOFF_EVENT:
     case CTRL_SHUTDOWN_EVENT:
+        // 点窗口 X 时进程不会回到 wmain 收尾，必须在这里同步回收转发。
+        CleanupAdbForwards();
         g_stop = true;
         return TRUE;
     default:
@@ -674,7 +679,7 @@ static AdbRunResult RunAdb(const std::wstring& args,
             nullptr,
             nullptr,
             TRUE,
-            CREATE_NO_WINDOW,
+            DETACHED_PROCESS,
             nullptr,
             nullptr,
             &si,
@@ -884,11 +889,12 @@ static bool AdbForward(const std::wstring& serial,
 
 static void AdbRemoveForward(unsigned short localPort)
 {
-    RunAdb(L"forward --remove tcp:" + std::to_wstring(localPort), 3000);
+    RunAdb(L"forward --remove tcp:" + std::to_wstring(localPort), 1500);
 }
 
 static void CleanupAdbForwards()
 {
+    std::lock_guard<std::mutex> lock(g_adbForwardsMutex);
     for (unsigned short port : g_adbForwardedPorts)
         AdbRemoveForward(port);
     g_adbForwardedPorts.clear();
@@ -978,7 +984,10 @@ static bool ExpandAdbDestinations(std::vector<DestinationSpec>& specs)
             spec.url = L"127.0.0.1:" + std::to_wstring(audioPort);
             spec.portLocked = true;
 
-            g_adbForwardedPorts.push_back(audioPort);
+            {
+                std::lock_guard<std::mutex> lock(g_adbForwardsMutex);
+                g_adbForwardedPorts.push_back(audioPort);
+            }
             std::wcout << L"[adb] "
                        << (singleDevice ? L"<single device>" : serial)
                        << L" -> " << spec.url
@@ -990,7 +999,10 @@ static bool ExpandAdbDestinations(std::vector<DestinationSpec>& specs)
                     AdbForward(target, volumePort, 8080)) {
                     spec.hasVolumePort = true;
                     spec.volumePort = volumePort;
-                    g_adbForwardedPorts.push_back(volumePort);
+                    {
+                        std::lock_guard<std::mutex> lock(g_adbForwardsMutex);
+                        g_adbForwardedPorts.push_back(volumePort);
+                    }
                 }
             }
 
